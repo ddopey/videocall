@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="ru">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Видеозвонок 1 на 1 (PeerJS)</title>
+    <script src="https://cloudflare.com"></script>
+    <style>
+        body {
+            font-family: sans-serif;
+            max-width: 800px;
+            margin: 20px auto;
+            padding: 0 15px;
+        }
+
+        .videos {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 15px;
+            margin-top: 20px;
+        }
+
+        video {
+            width: 100%;
+            max-width: 380px;
+            background: #222;
+            border-radius: 8px;
+        }
+
+        .controls {
+            margin-top: 15px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            align-items: center;
+        }
+
+        input {
+            padding: 8px;
+            width: 220px;
+        }
+
+        button {
+            padding: 8px 16px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+
+<body>
+
+    <h2>Видеозвонок 1 на 1</h2>
+
+    <div>
+        <strong>Ваш ID:</strong> <span id="my-id">подключение...</span>
+        <button id="copy-btn" style="margin-left: 10px; padding: 4px 10px;">Копировать</button>
+    </div>
+
+    <div class="controls">
+        <input type="text" id="remote-id" placeholder="Вставьте ID собеседника">
+        <button id="call-btn">Позвонить</button>
+    </div>
+
+    <div class="videos">
+        <video id="local-video" autoplay muted playsinline></video>
+        <video id="remote-video" autoplay playsinline></video>
+    </div>
+
+    <script>
+        const myIdSpan = document.getElementById('my-id');
+        const copyBtn = document.getElementById('copy-btn');
+        const remoteIdInput = document.getElementById('remote-id');
+        const callBtn = document.getElementById('call-btn');
+        const localVideo = document.getElementById('local-video');
+        const remoteVideo = document.getElementById('remote-video');
+
+        let localStream;
+
+        // Генерируем ID сами, чтобы быстрее подключиться к облачному брокеру
+        const myCustomId = 'call-' + Math.random().toString(36).substring(2, 8);
+
+        // Подключаемся к публичному облачному серверу PeerJS по защищённому каналу
+        const peer = new Peer(myCustomId, {
+            secure: true,
+            config: {
+                iceServers: [
+                    { urls: 'stun:stun.yandex.ru:3478' },
+                    { urls: 'stun:https://google.com' },
+                    { urls: 'stun:https://google.com' },
+                    { urls: 'stun:https://google.com' }
+                ]
+            }
+        });
+
+        peer.on('open', (id) => {
+            myIdSpan.textContent = id;
+        });
+
+        peer.on('error', (err) => {
+            myIdSpan.textContent = 'Ошибка: ' + err.type;
+            console.error(err);
+        });
+
+        copyBtn.addEventListener('click', () => {
+            navigator.clipboard.writeText(myIdSpan.textContent);
+            copyBtn.textContent = 'Скопировано!';
+            setTimeout(() => copyBtn.textContent = 'Копировать', 1500);
+        });
+
+        // Запрашиваем камеру и микрофон
+        navigator.mediaDevices.getUserMedia({ video: true, audio: true })
+            .then((stream) => {
+                localStream = stream;
+                localVideo.srcObject = stream;
+            })
+            .catch((err) => {
+                alert('Ошибка доступа к камере/микрофону: ' + err.message);
+            });
+
+        // Входящий звонок
+        peer.on('call', (incomingCall) => {
+            incomingCall.answer(localStream);
+            incomingCall.on('stream', (remoteStream) => {
+                remoteVideo.srcObject = remoteStream;
+            });
+        });
+
+        // Исходящий звонок
+        callBtn.addEventListener('click', () => {
+            const targetId = remoteIdInput.value.trim();
+            if (!targetId) return alert('Введите ID собеседника');
+
+            const outgoingCall = peer.call(targetId, localStream);
+            outgoingCall.on('stream', (remoteStream) => {
+                remoteVideo.srcObject = remoteStream;
+            });
+        });
+    </script>
+
+</body>
+
+</html>
