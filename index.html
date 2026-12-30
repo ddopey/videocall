@@ -4,9 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Видеозвонок 1 на 1 (PeerJS)</title>
-    <script src="https://cloudflare.com"></script>
-    <script src="./peers.min.js"></script>
+    <title>WebRTC + Firebase Звонок 1 на 1</title>
+    <!-- Подключаем Firebase SDK -->
+    <script src="https://gstatic.com"></script>
     <style>
         body {
             font-family: sans-serif;
@@ -39,7 +39,7 @@
 
         input {
             padding: 8px;
-            width: 220px;
+            width: 200px;
         }
 
         button {
@@ -51,17 +51,14 @@
 
 <body>
 
-    <h2>Видеозвонок 1 на 1</h2>
-
-    <div>
-        <strong>Ваш ID:</strong> <span id="my-id">подключение...</span>
-        <button id="copy-btn" style="margin-left: 10px; padding: 4px 10px;">Копировать</button>
-    </div>
+    <h2>Видеозвонок 1 на 1 (WebRTC + Firebase)</h2>
 
     <div class="controls">
-        <input type="text" id="remote-id" placeholder="Вставьте ID собеседника">
-        <button id="call-btn">Позвонить</button>
+        <button id="create-btn">1. Создать комнату</button>
+        <input type="text" id="room-id" placeholder="ID комнаты">
+        <button id="join-btn">2. Войти и позвонить</button>
     </div>
+    <p id="status" style="color: #555;">Сначала разрешите доступ к камере...</p>
 
     <div class="videos">
         <video id="local-video" autoplay muted playsinline></video>
@@ -69,74 +66,106 @@
     </div>
 
     <script>
-        const myIdSpan = document.getElementById('my-id');
-        const copyBtn = document.getElementById('copy-btn');
-        const remoteIdInput = document.getElementById('remote-id');
-        const callBtn = document.getElementById('call-btn');
+        // ВСТАВЬТЕ СЮДА ССЫЛКУ НА ВАШУ БАЗУ ИЗ FIREBASE:
+        const DB_URL = "https://videocall-785b9-default-rtdb.europe-west1.firebasedatabase.app/";
+
+        firebase.initializeApp({ databaseURL: DB_URL });
+        const db = firebase.database();
+
+        const createBtn = document.getElementById('create-btn');
+        const joinBtn = document.getElementById('join-btn');
+        const roomInput = document.getElementById('room-id');
+        const statusText = document.getElementById('status');
         const localVideo = document.getElementById('local-video');
         const remoteVideo = document.getElementById('remote-video');
 
+        // Настройки STUN (без https://, строго через stun:)
+        const rtcConfig = {
+            iceServers: [
+                { urls: 'stun:stun.yandex.ru:3478' },
+                { urls: 'stun:https://google.com' }
+            ]
+        };
+
+        let pc = new RTCPeerConnection(rtcConfig);
         let localStream;
 
-        // Генерируем ID сами, чтобы быстрее подключиться к облачному брокеру
-        const myCustomId = 'call-' + Math.random().toString(36).substring(2, 8);
-
-        // Подключаемся к публичному облачному серверу PeerJS по защищённому каналу
-        const peer = new Peer(myCustomId, {
-            secure: true,
-            config: {
-                iceServers: [
-          { urls: 'stun:stun.yandex.ru:3478' },
-          { urls: 'stun:https://google.com' }
-                ]
-            }
-        });
-
-        peer.on('open', (id) => {
-            myIdSpan.textContent = id;
-        });
-
-        peer.on('error', (err) => {
-            myIdSpan.textContent = 'Ошибка: ' + err.type;
-            console.error(err);
-        });
-
-        copyBtn.addEventListener('click', () => {
-            navigator.clipboard.writeText(myIdSpan.textContent);
-            copyBtn.textContent = 'Скопировано!';
-            setTimeout(() => copyBtn.textContent = 'Копировать', 1500);
-        });
-
-        // Запрашиваем камеру и микрофон
+        // 1. Включаем камеру и микрофон
         navigator.mediaDevices.getUserMedia({ video: true, audio: true })
             .then((stream) => {
                 localStream = stream;
                 localVideo.srcObject = stream;
+                stream.getTracks().forEach(track => pc.addTrack(track, stream));
+                statusText.textContent = "Камера готова. Создайте комнату или введите ID.";
             })
-            .catch((err) => {
-                alert('Ошибка доступа к камере/микрофону: ' + err.message);
+            .catch(err => alert("Ошибка камеры: " + err.message));
+
+        // Отображаем видео собеседника, когда поток придет
+        pc.ontrack = (event) => {
+            remoteVideo.srcObject = event.streams[0];
+            statusText.textContent = "Соединение установлено!";
+        };
+
+        // 2. СОЗДАНИЕ КОМНАТЫ (Первый участник)
+        createBtn.addEventListener('click', async () => {
+            const roomId = Math.random().toString(36).substring(2, 7);
+            roomInput.value = roomId;
+            const roomRef = db.ref('rooms/' + roomId);
+
+            // Отправляем свои сетевые кандидаты (ICE) в базу
+            pc.onicecandidate = (e) => {
+                if (e.candidate) roomRef.child('callerCandidates').push(e.candidate.toJSON());
+            };
+
+            // Создаём приглашение (Offer) и записываем в базу
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            await roomRef.child('offer').set({ type: offer.type, sdp: offer.sdp });
+            statusText.textContent = `Комната ${roomId} создана. Отправьте этот ID собеседнику...`;
+
+            // Ждём ответа (Answer) от собеседника
+            roomRef.child('answer').on('value', async (snapshot) => {
+                const answer = snapshot.val();
+                if (answer && !pc.currentRemoteDescription) {
+                    await pc.setRemoteDescription(new RTCSessionDescription(answer));
+                }
             });
 
-        // Входящий звонок
-        peer.on('call', (incomingCall) => {
-            incomingCall.answer(localStream);
-            incomingCall.on('stream', (remoteStream) => {
-                remoteVideo.srcObject = remoteStream;
+            // Слушаем сетевые кандидаты собеседника
+            roomRef.child('calleeCandidates').on('child_added', (snapshot) => {
+                pc.addIceCandidate(new RTCIceCandidate(snapshot.val()));
             });
         });
 
-        // Исходящий звонок
-        callBtn.addEventListener('click', () => {
-            const targetId = remoteIdInput.value.trim();
-            if (!targetId) return alert('Введите ID собеседника');
+        // 3. ВХОД В КОМНАТУ (Второй участник)
+        joinBtn.addEventListener('click', async () => {
+            const roomId = roomInput.value.trim();
+            if (!roomId) return alert("Введите ID комнаты");
+            const roomRef = db.ref('rooms/' + roomId);
 
-            const outgoingCall = peer.call(targetId, localStream);
-            outgoingCall.on('stream', (remoteStream) => {
-                remoteVideo.srcObject = remoteStream;
+            pc.onicecandidate = (e) => {
+                if (e.candidate) roomRef.child('calleeCandidates').push(e.candidate.toJSON());
+            };
+
+            // Забираем приглашение (Offer) из базы
+            const offerSnapshot = await roomRef.child('offer').once('value');
+            const offer = offerSnapshot.val();
+            if (!offer) return alert("Комната не найдена!");
+
+            await pc.setRemoteDescription(new RTCSessionDescription(offer));
+
+            // Формируем ответ (Answer) и записываем в базу
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            await roomRef.child('answer').set({ type: answer.type, sdp: answer.sdp });
+            statusText.textContent = "Подключаемся...";
+
+            // Слушаем сетевые кандидаты создателя комнаты
+            roomRef.child('callerCandidates').on('child_added', (snapshot) => {
+                pc.addIceCandidate(new RTCIceCandidate(snapshot.val()));
             });
         });
     </script>
-
 </body>
 
 </html>
